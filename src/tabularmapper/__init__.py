@@ -45,7 +45,7 @@ from .schema import (
 )
 from .stores import open_store
 
-__version__ = "1.0.12"
+__version__ = "1.0.16"
 
 __all__ = [
     "process_file",
