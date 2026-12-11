@@ -223,7 +223,9 @@ _NUM_RE = re.compile(r"^[\s₹$€£rs\.]*[-(]?[\d,]+\.?\d*\)?[\s]*(dr|cr)?$", r
 
 
 def _norm(s) -> str:
-    return re.sub(r"\s+", " ", str(s).strip().lower()) if s is not None else ""
+    if s is None:
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]", " ", str(s).lower())).strip()
 
 
 def _is_blank(v) -> bool:
@@ -660,8 +662,8 @@ def extract_records(rows: list[list], header_idx: int,
     neg_flags = {_norm(x) for x in (rec_cfg.get("negative_values") or _DEFAULT_NEG_FLAGS)}
     pos_flags = {_norm(x) for x in (rec_cfg.get("positive_values") or _DEFAULT_POS_FLAGS)}
 
-    # Which fields decide "this row is a real record". Config-driven; if unset,
-    # keep any row that has at least one non-empty mapped value (generic).
+    # row_keep_if_any: explicit override; otherwise the config's critical_fields
+    # + require_any groups are used as the row-keep gate (see below).
     keep_fields = cfg.row_keep_if_any or fields
     cont_field = cfg.continuation_field
 
@@ -704,6 +706,9 @@ def extract_records(rows: list[list], header_idx: int,
                 c = normalize_amount(cell(r, ci_pos)) if ci_pos is not None else None
                 neg_val = abs(d) if d is not None else None
                 pos_val = abs(c) if c is not None else None
+                # Both sides non-null in a split-column layout means a totals row.
+                if ci_neg is not None and ci_pos is not None and neg_val is not None and pos_val is not None:
+                    continue
 
         # --- build the record, one value per schema field, by type ---
         rec: dict = {}
@@ -725,7 +730,18 @@ def extract_records(rows: list[list], header_idx: int,
                 else:
                     rec[f] = str(v).strip() if not _is_blank(v) else ""
 
-        kept = any(_present(rec.get(f)) for f in keep_fields)
+        if cfg.row_keep_if_any:
+            kept = any(_present(rec.get(f)) for f in keep_fields)
+        else:
+            # Row must satisfy the declared schema constraints: every critical
+            # field present AND at least one from each require_any group.
+            kept = (
+                all(_present(rec.get(f)) for f in cfg.critical_fields)
+                and all(
+                    any(_present(rec.get(f)) for f in grp)
+                    for grp in (cfg.require_any or [])
+                )
+            )
 
         # continuation: a row with only the continuation field (and nothing that
         # would keep it) folds into the record above it.
@@ -1095,7 +1111,7 @@ def decode_base64(data) -> bytes:
     else:
         raise TypeError("decode_base64 expects a base64 str or bytes")
     try:
-        decoded = _b64.b64decode(src, validate=True)
+        decoded: bytes = _b64.b64decode(src, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("decode_base64: input is not valid base64") from exc
     if not decoded:
